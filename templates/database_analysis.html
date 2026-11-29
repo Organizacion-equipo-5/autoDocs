@@ -814,6 +814,7 @@ async function submitSqlFile() {
         const res = await fetch('/api/analysis/database/analyze-sql', { method: 'POST', headers: authHeaders(), body: formData });
         const data = await res.json();
         if (!res.ok) { showUploadMessage(data.error || 'Error al analizar el archivo.'); return; }
+        window.currentAnalysisFilename = file.name;
         displayAnalysis(data);
         cargarHistorialBasesDeDatos();
     } catch (error) {
@@ -927,6 +928,59 @@ function buildPdfContent(analysis, sqlText) {
     '</div>';
 }
 
+// PDF generado en el servidor con el mismo diseño que el PDF de documentación técnica.
+// Devuelve false si no se pudo (sin sesión, sin WeasyPrint, error de red...) para usar el respaldo.
+async function downloadAnalysisPdfFromServer() {
+    if (!window.currentAnalysis) return false;
+    try {
+        const res = await fetch('/api/analysis/database/download-pdf', {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+            body: JSON.stringify({
+                analysis: window.currentAnalysis,
+                filename: window.currentAnalysisFilename || '',
+                parsed_tables: mergeTableDataFromAnalysis(window.currentAnalysis, window.uploadedSqlText || '')
+            })
+        });
+        // Si el servidor no pudo crear el PDF devuelve HTML: en ese caso se usa el respaldo.
+        if (!res.ok || !(res.headers.get('Content-Type') || '').includes('application/pdf')) return false;
+        const blob = await res.blob();
+        const match = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = match ? match[1] : 'database_analysis.pdf';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        return true;
+    } catch (error) {
+        return false;
+    }
+}
+
+// Respaldo: captura el reporte en el navegador y lo reparte en páginas A4.
+async function downloadAnalysisPdfFromBrowser(container) {
+    container.innerHTML = buildPdfContent(window.currentAnalysis, window.uploadedSqlText);
+    await new Promise(r => setTimeout(r, 300));
+    const canvas = await html2canvas(container, { scale: 2, logging: false, useCORS: false, backgroundColor: '#ffffff' });
+    const imgData = canvas.toDataURL('image/png');
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const imgWidth = 210, pageHeight = 297;
+    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+    let position = 0;
+    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+    let heightLeft = imgHeight - pageHeight;
+    while (heightLeft > 0) {
+        position = heightLeft - imgHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+        heightLeft -= pageHeight;
+    }
+    pdf.save('database_analysis_' + new Date().toISOString().slice(0, 19).replace(/:/g, '-') + '.pdf');
+}
+
 async function downloadAnalysisPdf() {
     if (!window.currentAnalysis && !window.uploadedSqlText) { alert('No hay análisis disponible. Carga un archivo .sql primero.'); return; }
     const btn = document.getElementById('downloadPdfBtn');
@@ -935,24 +989,9 @@ async function downloadAnalysisPdf() {
     btn.disabled = true;
     const container = document.getElementById('pdfExportContainer');
     try {
-        container.innerHTML = buildPdfContent(window.currentAnalysis, window.uploadedSqlText);
-        await new Promise(r => setTimeout(r, 300));
-        const canvas = await html2canvas(container, { scale: 2, logging: false, useCORS: false, backgroundColor: '#ffffff' });
-        const imgData = canvas.toDataURL('image/png');
-        const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-        const imgWidth = 210, pageHeight = 297;
-        const imgHeight = (canvas.height * imgWidth) / canvas.width;
-        let position = 0;
-        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-        let heightLeft = imgHeight - pageHeight;
-        while (heightLeft > 0) {
-            position = heightLeft - imgHeight;
-            pdf.addPage();
-            pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-            heightLeft -= pageHeight;
+        if (!(await downloadAnalysisPdfFromServer())) {
+            await downloadAnalysisPdfFromBrowser(container);
         }
-        pdf.save('database_analysis_' + new Date().toISOString().slice(0, 19).replace(/:/g, '-') + '.pdf');
     } catch (error) {
         alert('Error al generar el PDF: ' + error.message);
     } finally {
@@ -1030,6 +1069,7 @@ async function abrirAnalisisBaseDeDatos(historyId, btn) {
 
         // Evita mezclar el SQL de un archivo anterior con este análisis guardado
         window.uploadedSqlText = data.sql_text || '';
+        window.currentAnalysisFilename = data.filename || '';
         displayAnalysis(data.analysis);
 
         document.querySelectorAll('.history-item').forEach(el => el.classList.remove('active'));

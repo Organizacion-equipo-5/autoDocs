@@ -4,6 +4,7 @@ routes/insights.py
 Endpoints de "inteligencia" sobre un proyecto ya analizado:
 
     GET  /api/insights/<project_id>/health           código muerto, duplicado y mapa de calor
+    GET  /api/insights/<project_id>/health/pdf       el mismo reporte en PDF (diseño del PDF técnico)
     GET  /api/insights/<project_id>/history          snapshots y tendencia del score
     GET  /api/insights/<project_id>/compare          diff entre dos análisis (?from=&to=)
     POST /api/insights/<project_id>/chat             chat con la documentación (RAG)
@@ -12,7 +13,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from services import analysis_history
@@ -21,6 +22,8 @@ from services.code_health import analyze_code_health
 from services.db import get_db
 from services.doc_chat import Index, answer_question, build_chunks
 from services.plan_recommender import log_usage
+from services.report_builders import build_code_health_report_html
+from services.report_pdf import render_pdf_or_html, safe_filename
 
 insights_bp = Blueprint('insights', __name__)
 
@@ -53,17 +56,20 @@ def _cached_index(project_id, stored):
     return index
 
 
-@insights_bp.route('/<project_id>/health', methods=['GET'])
-@jwt_required()
-def get_health(project_id):
-    user_id = get_jwt_identity()
-    db = get_db()
-    if not _get_project(db, project_id, user_id):
-        return jsonify({"error": "Project not found"}), 404
+def _load_health(db, project_id, user_id):
+    """
+    Salud del código de un proyecto (código muerto, duplicado y mapa de calor).
+
+    Devuelve ``(project, payload, status)``. Lo usan el endpoint JSON y el reporte PDF,
+    para que ambos muestren exactamente los mismos datos.
+    """
+    project = _get_project(db, project_id, user_id)
+    if not project:
+        return None, {"error": "Project not found"}, 404
 
     stored = db.analysis_results.find_one({"project_id": project_id})
     if not stored or not stored.get("results"):
-        return jsonify({"available": False, "reason": "El proyecto aún no tiene un análisis completado."}), 200
+        return project, {"available": False, "reason": "El proyecto aún no tiene un análisis completado."}, 200
 
     results = stored["results"]
     health = results.get("code_health")
@@ -71,7 +77,6 @@ def get_health(project_id):
         # Análisis anteriores a esta función: se calcula al vuelo si el código sigue en disco.
         # OJO: Path("") equivale a Path("."), es decir, el directorio de la propia aplicación.
         # Solo se aceptan rutas explícitas del proyecto y siempre dentro de uploads/.
-        project = _get_project(db, project_id, user_id)
         uploads = Path('uploads').resolve()
         candidate = uploads / str(project_id)
         options = [candidate / 'src', candidate]
@@ -87,16 +92,45 @@ def get_health(project_id):
                 root = resolved
                 break
         if root is None:
-            return jsonify({"available": False,
-                            "reason": "Vuelve a analizar el proyecto para generar este reporte."}), 200
+            return project, {"available": False,
+                             "reason": "Vuelve a analizar el proyecto para generar este reporte."}, 200
         try:
             health = analyze_code_health(root, results)
             db.analysis_results.update_one(
                 {"project_id": project_id}, {"$set": {"results.code_health": health}})
         except Exception as e:
-            return jsonify({"error": f"No se pudo calcular la salud del código: {e}"}), 500
-    return jsonify({"available": True, "health": health,
-                    "quality_score": results.get("quality_score", 0)}), 200
+            return project, {"error": f"No se pudo calcular la salud del código: {e}"}, 500
+    return project, {"available": True, "health": health,
+                     "quality_score": results.get("quality_score", 0)}, 200
+
+
+@insights_bp.route('/<project_id>/health', methods=['GET'])
+@jwt_required()
+def get_health(project_id):
+    _, payload, status = _load_health(get_db(), project_id, get_jwt_identity())
+    return jsonify(payload), status
+
+
+@insights_bp.route('/<project_id>/health/pdf', methods=['GET'])
+@jwt_required()
+def get_health_pdf(project_id):
+    """Reporte PDF de salud del código (archivos con código muerto, duplicado y mayor complejidad)."""
+    project, payload, status = _load_health(get_db(), project_id, get_jwt_identity())
+    if status != 200:
+        return jsonify(payload), status
+    if not payload.get("available"):
+        return jsonify({"error": payload.get("reason") or "El proyecto aún no tiene datos de salud del código."}), 404
+
+    try:
+        html = build_code_health_report_html(project, payload["health"], payload.get("quality_score", 0))
+        content, mimetype, ext = render_pdf_or_html(html)
+    except Exception as e:
+        print(f"[Insights] Error al generar el PDF de salud del código: {e}")
+        return jsonify({"error": "No se pudo generar el reporte de salud del código."}), 500
+    return Response(content, mimetype=mimetype, headers={
+        'Content-Disposition': f'attachment; filename="{safe_filename(project.get("name"), "salud_codigo", ext)}"',
+        'Access-Control-Expose-Headers': 'Content-Disposition',
+    })
 
 
 @insights_bp.route('/<project_id>/history', methods=['GET'])

@@ -1,5 +1,5 @@
 #routes/analysis.py
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from services.db import get_db
 from services.analyzer import ProjectAnalyzer
@@ -595,181 +595,32 @@ def get_database_analysis_history_item(history_id):
 @analysis_bp.route('/database/download-pdf', methods=['POST'])
 @jwt_required()
 def download_database_pdf():
-    data = request.json
-    if not data or not data.get('analysis'):
+    """
+    PDF del análisis de base de datos con el mismo diseño que el PDF de documentación técnica.
+
+    Cuerpo JSON: ``analysis`` (obligatorio), ``filename`` y ``parsed_tables`` (opcionales).
+    Si WeasyPrint no está disponible se entrega el mismo documento como HTML.
+    """
+    data = request.get_json(silent=True) or {}
+    analysis = data.get('analysis')
+    if not isinstance(analysis, dict) or not analysis:
         return jsonify({"error": "No analysis data provided"}), 400
 
     try:
-        from services.exporter import _configure_native_libraries
-        _configure_native_libraries()
-        from services.doc_generator import DocGenerator
-        from io import BytesIO
-        from weasyprint import HTML, CSS
-        from datetime import datetime
+        from services.report_builders import build_database_report_html
+        from services.report_pdf import render_pdf_or_html, safe_filename
 
-        analysis = data.get('analysis', {})
-        html_content = generate_database_pdf_html(analysis)
-        pdf_bytes = HTML(string=html_content).write_pdf()
-        timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
-        filename = f'database_analysis_{timestamp}.pdf'
-
-        return pdf_bytes, 200, {
-            'Content-Type': 'application/pdf',
-            'Content-Disposition': f'attachment; filename="{filename}"'
-        }
+        source_name = str(data.get('filename') or '').strip()[:120] or None
+        html_content = build_database_report_html(
+            analysis, filename=source_name, parsed_tables=data.get('parsed_tables'))
+        content, mimetype, ext = render_pdf_or_html(html_content)
+        return Response(content, mimetype=mimetype, headers={
+            'Content-Disposition': f'attachment; filename="{safe_filename("database_analysis", "", ext)}"',
+            'Access-Control-Expose-Headers': 'Content-Disposition',
+        })
     except Exception as e:
         print(f"[PDF Error] {str(e)}")
-        return jsonify({"error": f"Error generando PDF: {str(e)}"}), 500
-
-
-def generate_database_pdf_html(analysis):
-    """Genera HTML profesional para el PDF del análisis de BD."""
-    from datetime import datetime
-
-    timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')
-    tables = analysis.get('tables', [])
-    stats = analysis.get('stats', {})
-    table_columns = analysis.get('table_columns', {})
-    suggestions = analysis.get('suggestions', [])
-    er_diagram = analysis.get('er_diagram', '')
-    data_sources = analysis.get('data_sources', {})
-    structured = data_sources.get('structured', [])
-    semi_structured = data_sources.get('semi_structured', [])
-    unstructured = data_sources.get('unstructured', [])
-    warehouse_schema = analysis.get('warehouse_schema', {})
-    ai_summary = analysis.get('ai_summary', '')
-    snowflake_diagram = analysis.get('snowflake_diagram', '')
-    preparation_items = analysis.get('data_preparation', [])
-    mining_items = analysis.get('data_mining_insights', [])
-
-    suggestions_html = '\n'.join(f'<li>{s}</li>' for s in suggestions)
-    preparation_html = (
-        '<ul>' + ''.join(f'<li>{item}</li>' for item in preparation_items) + '</ul>'
-        if preparation_items
-        else '<p>No se encontraron recomendaciones de preparación de datos.</p>'
-    )
-    mining_html = (
-        '<ul>' + ''.join(f'<li>{item}</li>' for item in mining_items) + '</ul>'
-        if mining_items
-        else '<p>No se detectaron insights de minería de datos.</p>'
-    )
-
-    tables_structure_html = ''
-    for table_name in tables:
-        columns = table_columns.get(table_name, [])
-        if not columns:
-            tables_structure_html += f'<p><code>{table_name}</code></p>'
-            continue
-        rows = ''.join(
-            f'<tr><td>{col["name"]}</td><td>{col["type"]}</td></tr>'
-            for col in columns
-        )
-        tables_structure_html += f'''
-        <h3>{table_name}</h3>
-        <table>
-            <thead><tr><th>Columna</th><th>Tipo</th></tr></thead>
-            <tbody>{rows}</tbody>
-        </table>'''
-
-    total_tables = stats.get('total_tables', len(tables))
-    fk_relations = stats.get('fk_relations', len(analysis.get('foreign_keys', {})))
-    tables_with_pk = stats.get('tables_with_pk', 0)
-    summary_text = analysis.get('summary', 'Análisis completado exitosamente.')
-
-    html = f"""
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-        <meta charset="UTF-8">
-        <title>Análisis de Base de Datos</title>
-        <style>
-            body {{ font-family: Arial, sans-serif; color: #333; line-height: 1.6; margin: 0; padding: 20px; }}
-            .header {{ border-bottom: 3px solid #38bdf8; padding-bottom: 20px; margin-bottom: 30px; }}
-            .header h1 {{ margin: 0; color: #0f172a; font-size: 32px; }}
-            .timestamp {{ color: #666; font-size: 12px; margin-top: 10px; }}
-            .section {{ margin-bottom: 30px; page-break-inside: avoid; }}
-            .section h2 {{ border-left: 4px solid #38bdf8; padding-left: 10px; color: #0f172a; margin-top: 20px; }}
-            .section h3 {{ color: #334155; margin-top: 15px; }}
-            ul {{ padding-left: 20px; }}
-            li {{ margin-bottom: 8px; color: #555; }}
-            table {{ width: 100%; border-collapse: collapse; margin: 15px 0; }}
-            th, td {{ border: 1px solid #ddd; padding: 10px; text-align: left; }}
-            th {{ background-color: #38bdf8; color: white; font-weight: bold; }}
-            tr:nth-child(even) {{ background-color: #f9f9f9; }}
-            .diagram {{ text-align: center; margin: 20px 0; page-break-inside: avoid; }}
-            .diagram img {{ max-width: 100%; height: auto; border: 1px solid #ddd; padding: 10px; background-color: #fff; }}
-            .footer {{ margin-top: 40px; border-top: 1px solid #ddd; padding-top: 10px; color: #999; font-size: 12px; text-align: center; }}
-        </style>
-    </head>
-    <body>
-        <div class="header">
-            <h1>Análisis de Base de Datos</h1>
-            <p class="timestamp">Generado: {timestamp}</p>
-        </div>
-
-        <div class="section">
-            <h2>Resumen</h2>
-            <p>{summary_text}</p>
-            <p><strong>Tablas:</strong> {total_tables} · <strong>Relaciones FK:</strong> {fk_relations} · <strong>Con PK:</strong> {tables_with_pk}/{total_tables or 1}</p>
-        </div>
-
-        <div class="section">
-            <h2>Diagrama Entidad-Relación (E-R)</h2>
-            <div class="diagram">
-                {er_diagram if er_diagram else '<p style="color:#999;">No se pudo generar el diagrama E-R.</p>'}
-            </div>
-        </div>
-
-        <div class="section">
-            <h2>Tablas Detectadas</h2>
-            <p>Total de tablas: <strong>{total_tables}</strong></p>
-            {tables_structure_html if tables_structure_html else '<p>No se encontraron tablas.</p>'}
-        </div>
-
-        <div class="section">
-            <h2>Fuentes y Tipos de Datos</h2>
-            <p><strong>Datos Estructurados:</strong> {len(structured)} objetos</p>
-            {''.join(f'<li>{item}</li>' for item in structured) if structured else '<p>No se detectaron tablas estructuradas.</p>'}
-            <p><strong>Datos Semi-estructurados:</strong> {len(semi_structured)} campos</p>
-            {''.join(f'<li>{item}</li>' for item in semi_structured) if semi_structured else '<p>No se detectaron campos semi-estructurados.</p>'}
-            <p><strong>Datos No Estructurados:</strong> {len(unstructured)} elementos</p>
-            {''.join(f'<li>{item}</li>' for item in unstructured) if unstructured else '<p>No se detectaron datos no estructurados.</p>'}
-        </div>
-
-        <div class="section">
-            <h2>Preparación de datos</h2>
-            {preparation_html}
-        </div>
-
-        <div class="section">
-            <h2>Minería de datos</h2>
-            {mining_html}
-        </div>
-
-        <div class="section">
-            <h2>Esquema de Data Warehouse</h2>
-            <p><strong>Tipo:</strong> {warehouse_schema.get('type', 'N/A')}</p>
-            <p>{warehouse_schema.get('description', '')}</p>
-            {snowflake_diagram if snowflake_diagram else '<p>No se pudo generar un diagrama de esquema tipo copo de nieve.</p>'}
-        </div>
-
-        <div class="section">
-            <h2>Resumen IA</h2>
-            <p>{ai_summary or 'No se generó resumen de IA. Configura GROQ_API_KEY en .env si quieres habilitarlo.'}</p>
-        </div>
-
-        <div class="section">
-            <h2>Recomendaciones y Observaciones</h2>
-            <ul>{suggestions_html}</ul>
-        </div>
-
-        <div class="footer">
-            <p>AutoDocs AI - Análisis automático de bases de datos</p>
-        </div>
-    </body>
-    </html>
-    """
-    return html
+        return jsonify({"error": "Error generando el PDF del análisis."}), 500
 
 
 def extract_create_tables(sql_text):
