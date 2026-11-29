@@ -114,6 +114,8 @@
         .controls label { display: flex; flex-direction: column; gap: 4px; font-size: .78rem; color: var(--muted); flex: 1; min-width: 200px; }
         .btn { background: var(--primary); color: #00131c; border: 0; border-radius: 10px; padding: 9px 16px; font: inherit; font-weight: 700; cursor: pointer; }
         .btn:disabled { opacity: .5; cursor: not-allowed; }
+        .report-actions { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+        .report-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
         .chart { width: 100%; height: auto; display: block; }
         .chart text { fill: var(--muted); font-size: 11px; font-family: 'Geist', sans-serif; }
         .chart .grid { stroke: var(--border); stroke-width: 1; }
@@ -256,6 +258,39 @@
         } catch (e) { box.innerHTML = '<div class="empty err">' + esc(e.message) + '</div>'; }
     }
 
+    // Reporte PDF de salud del código (código muerto, duplicado y mapa de calor), con el diseño del PDF técnico.
+    async function downloadHealthPdf(btn) {
+        const idle = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Generando PDF…';
+        try {
+            const res = await fetch(API + '/health/pdf', { headers: authHeaders() });
+            if (res.status === 401) { window.location.href = '/'; return; }
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.error || ('Error ' + res.status));
+            }
+            const blob = await res.blob();
+            const match = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = match ? match[1] : 'salud_codigo.pdf';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        } catch (e) {
+            alert('No se pudo generar el reporte: ' + e.message);
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = idle;
+        }
+    }
+    document.addEventListener('click', (ev) => {
+        const btn = ev.target.closest && ev.target.closest('#health-pdf-btn');
+        if (btn) downloadHealthPdf(btn);
+    });
+
     async function loadActivity() {
         const box = document.getElementById('activity-body');
         try {
@@ -323,7 +358,9 @@
             '<div class="tile ' + tileTone + '"><span class="material-symbols-outlined" aria-hidden="true">' + icon + '</span>'
             + '<div class="n">' + esc(fmtNum(n)) + '</div><div class="l">' + esc(label) + '</div></div>';
 
-        let html = '<div class="verdict ' + tone + '"><div class="ring" style="--p:' + ringValue + ';--ring:' + (tone === 'bad' ? 'var(--bad)' : tone === 'warn' ? 'var(--warn)' : 'var(--good)') + '"><span>' + esc(ringValue) + '</span></div><div><h2>' + esc(title) + '</h2><p>' + esc(text) + ' Indicador de ' + ringLabel + ': ' + esc(ringValue) + '/100.</p></div></div>';
+        let html = '<div class="report-actions"><button class="btn" id="health-pdf-btn" type="button">'
+            + '<span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> Descargar reporte PDF</button></div>';
+        html += '<div class="verdict ' + tone + '"><div class="ring" style="--p:' + ringValue + ';--ring:' + (tone === 'bad' ? 'var(--bad)' : tone === 'warn' ? 'var(--warn)' : 'var(--good)') + '"><span>' + esc(ringValue) + '</span></div><div><h2>' + esc(title) + '</h2><p>' + esc(text) + ' Indicador de ' + ringLabel + ': ' + esc(ringValue) + '/100.</p></div></div>';
         html += '<div class="tiles">'
             + tile(s.dead_code, 'Posible código muerto', 'delete', countTone(s.dead_code, 1, 8))
             + tile(s.duplicate_groups, 'Bloques duplicados', 'content_copy', countTone(s.duplicate_groups, 1, 6))

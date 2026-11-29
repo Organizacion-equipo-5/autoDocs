@@ -1,5 +1,5 @@
 # routes/projects.py
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from services.db import get_db
 from services.file_handler import save_uploaded_project, clone_github_repo
@@ -376,6 +376,63 @@ def refresh_project_contributors(project_id):
         return jsonify({
             "error": f"Error al actualizar colaboradores: {str(e)}"
         }), 500
+
+@projects_bp.route('/<project_id>/contributors/pdf', methods=['GET'])
+@jwt_required()
+def export_contributors_pdf(project_id):
+    """
+    Reporte PDF de colaboradores (quiénes trabajan en el proyecto y cuánto aportan)
+    con el mismo diseño que el PDF de documentación técnica.
+    """
+    user_id = get_jwt_identity()
+    db = get_db()
+
+    project = db.projects.find_one({"_id": project_id, "user_id": user_id})
+    if not project:
+        return jsonify({"error": "Project not found"}), 404
+
+    contributors = project.get('contributors') or []
+    stats = project.get('contributors_stats') or {}
+
+    # Sin datos guardados: se intenta obtenerlos de GitHub, igual que el endpoint de consulta.
+    if not contributors and project.get('github_url'):
+        try:
+            from services.github_client import get_contributors_from_api
+            user = db.users.find_one({"_id": user_id})
+            fetched = get_contributors_from_api(
+                project['github_url'],
+                token=((user or {}).get('github') or {}).get('access_token'),
+            ) or {}
+            contributors = fetched.get('contributors') or []
+            if contributors:
+                stats = {
+                    "total_commits": fetched.get('total_commits', 0),
+                    "unique_authors": fetched.get('unique_authors', 0),
+                }
+                db.projects.update_one(
+                    {"_id": project_id},
+                    {"$set": {"contributors": contributors, "contributors_stats": stats}},
+                )
+        except Exception as e:
+            print(f"[ERROR] export_contributors_pdf: {e}")
+
+    activities = list(
+        db.github_activity.find({"project_id": project_id}).sort("occurred_at", -1).limit(100)
+    )
+
+    try:
+        from services.report_builders import build_contributors_report_html
+        from services.report_pdf import render_pdf_or_html, safe_filename
+        html = build_contributors_report_html(project, contributors, stats, activities)
+        content, mimetype, ext = render_pdf_or_html(html)
+    except Exception as e:
+        print(f"[ERROR] export_contributors_pdf: {e}")
+        return jsonify({"error": "No se pudo generar el reporte de colaboradores."}), 500
+
+    return Response(content, mimetype=mimetype, headers={
+        'Content-Disposition': f'attachment; filename="{safe_filename(project.get("name"), "colaboradores", ext)}"',
+        'Access-Control-Expose-Headers': 'Content-Disposition',
+    })
 
 @projects_bp.route('/<project_id>/sync', methods=['POST'])
 @jwt_required()

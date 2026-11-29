@@ -1521,6 +1521,11 @@
                     </div>
                 </div>
                 <div class="flex gap-2 items-center">
+                    <!-- Botón para descargar el reporte PDF de colaboradores -->
+                    <button onclick="downloadContributorsPdf(this)" class="btn-refresh-contributors" id="download-contributors-pdf-btn" title="Descargar reporte de colaboradores en PDF">
+                        <span class="material-symbols-outlined text-sm">picture_as_pdf</span>
+                        Reporte PDF
+                    </button>
                     <!-- Botón para actualizar colaboradores -->
                     <button onclick="refreshContributors()" class="btn-refresh-contributors" id="refresh-contributors-btn">
                         <span class="material-symbols-outlined text-sm">refresh</span>
@@ -2244,6 +2249,37 @@
         // ============================================================
         // MODAL DE COLABORADORES
         // ============================================================
+
+        /**
+         * Descarga el reporte PDF de colaboradores (quiénes trabajan en el proyecto y cuánto aportan),
+         * generado en el servidor con el mismo diseño que el PDF de documentación técnica.
+         */
+        async function downloadContributorsPdf(btn) {
+            const idleHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.textContent = 'Generando...';
+            try {
+                const res = await fetch(`/api/projects/${projectId}/contributors/pdf`, { headers: headers() });
+                if (!res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    throw new Error(data.error || 'No se pudo generar el reporte');
+                }
+                const blob = await res.blob();
+                const match = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = match ? match[1] : 'colaboradores.pdf';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            } catch (err) {
+                alert('Error al descargar el reporte: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = idleHtml;
+            }
+        }
 
         /**
          * Abre el modal de colaboradores y carga los datos desde el servidor.
